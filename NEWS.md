@@ -29,6 +29,8 @@
 
 - new method `cooks.distance.fixest`, which computes Cook's distance for `feols` and `feglm` estimations using `hatvalues`.
 
+- new demeaning backend: the argument `fixef.algo` of `feols`, `feglm`, `fepois`, their `.fit` counterparts and `demean` now accepts an object created with the new function `demeaning_lsmr()`. The fixed-effects (and the varying slopes) are then partialled out with the preconditioned LSMR solver of the optional package `withinr`, instead of fixest's default MAP (method of alternating projections). The new function `demeaning_map()` is an alias of `demeaning_algo()`, and the strings `"map"` and `"lsmr"` are shortcuts for the two backends. The arguments `fixef.tol` and `fixef.iter` apply to both backends; with LSMR the default tolerance is `1e-8`. `fixef.algo` can also be set in `setFixest_estimation`.
+
 ## Other
 
 - new README.md, with more recent benchmarks
