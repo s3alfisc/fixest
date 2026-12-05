@@ -2420,7 +2420,7 @@ demean = function(X, f, slope.vars = NULL, slope.flag = NULL, data, weights,
     check_arg(tol, "numeric scalar GT{0}")
     check_arg(notes, "logical scalar")
     check_set_arg(sample, "match(original, estimation)")
-    check_arg("NULL class(demeaning_algo)", fixef.algo)
+    check_arg(fixef.algo, "NULL character scalar | class(demeaning_algo)")
 
     validate_dots(valid_args = "fe_info", stop = TRUE)
     dots = list(...)
@@ -2738,6 +2738,12 @@ demean = function(X, f, slope.vars = NULL, slope.flag = NULL, data, weights,
     if(is.null(fixef.algo)){
       fixef.algo = demeaning_algo(internal = TRUE)
     }
+  }
+
+  fixef.algo = setup_fixef_algo(fixef.algo)
+  if(inherits(fixef.algo, "demeaning_lsmr") && missing(tol)){
+    # default tolerance of LSMR
+    tol = 1e-8
   }
 
   #
@@ -3472,6 +3478,19 @@ demeaning_algo = function(extraProj = 0, iter_warmup = 15, iter_projAfterAcc = 4
   class(res) = "demeaning_algo"
   
   res
+}
+
+#' @rdname demeaning_algo
+#'
+#' @details
+#' `demeaning_map` is an alias of `demeaning_algo`: it is the counterpart of
+#' [`demeaning_lsmr`], which selects the LSMR backend.
+#'
+#' @export
+demeaning_map = function(extraProj = 0, iter_warmup = 15, iter_projAfterAcc = 40,
+                         iter_grandAcc = 4){
+
+  demeaning_algo(extraProj, iter_warmup, iter_projAfterAcc, iter_grandAcc)
 }
 
 #### ------------- ####
@@ -7555,9 +7574,10 @@ setFixest_estimation = function(data = NULL, panel.id = NULL, fixef.rm = "perfec
                                 fixef.tol = 1e-6, fixef.iter = 10000, collin.tol = 1e-10,
                                 lean = FALSE, verbose = 0, warn = TRUE, fixef.keep_names = NULL,
                                 demeaned = FALSE, mem.clean = FALSE, glm.iter = 25,
-                                glm.tol = 1e-8, data.save = FALSE, reset = FALSE){
+                                glm.tol = 1e-8, fixef.algo = NULL, data.save = FALSE, reset = FALSE){
 
   check_set_arg(fixef.rm, "match(singletons, infinite_coef, perfect_fit, none)")
+  check_arg(fixef.algo, "NULL character scalar | class(demeaning_algo)")
   check_arg(fixef.tol, collin.tol, glm.tol, "numeric scalar GT{0}")
   check_arg(fixef.iter, glm.iter, "integer scalar GE{1}")
   check_arg(verbose, "integer scalar GE{0}")
