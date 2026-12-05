@@ -2191,6 +2191,51 @@ dist_dm_dt = demean(ln_dist ~ Origin + Destination, data = trade_dt)
 dist_dm_df = demean(ln_dist ~ Origin + Destination, data = base)
 
 ####
+#### fixef.tol ####
+####
+
+chunk("FIXEF.TOL")
+
+# fixef.tol must be taken into account in all the estimations
+# (it used to be ignored with split, stepwise fixed-effects and in feols.fit)
+
+data(trade)
+
+base = trade
+base$ln_euros = log(base$Euros)
+base$ln_dist = log(base$dist_km)
+
+fml_4fe = ln_euros ~ ln_dist | Origin + Destination + Product + Year
+
+# a looser tolerance leads to fewer iterations
+n_iter = function(est) sum(est$iterations)
+
+est = feols(fml_4fe, base)
+est_tol = feols(fml_4fe, base, fixef.tol = 0.1)
+test(n_iter(est_tol) < n_iter(est), TRUE)
+
+# split
+est = feols(fml_4fe, base, split = ~Year > 2010)
+est_tol = feols(fml_4fe, base, split = ~Year > 2010, fixef.tol = 0.1)
+test(n_iter(est_tol[[1]]) < n_iter(est[[1]]), TRUE)
+
+# stepwise fixed-effects
+est = feols(ln_euros ~ ln_dist | sw(Origin + Destination + Product, Origin + Destination + Year), base)
+est_tol = feols(ln_euros ~ ln_dist | sw(Origin + Destination + Product, Origin + Destination + Year), base,
+                fixef.tol = 0.1)
+test(n_iter(est_tol[[1]]) < n_iter(est[[1]]), TRUE)
+
+# feols.fit
+fe_4 = base[, c("Origin", "Destination", "Product", "Year")]
+est = feols.fit(base$ln_euros, base[, "ln_dist", drop = FALSE], fe_4)
+est_tol = feols.fit(base$ln_euros, base[, "ln_dist", drop = FALSE], fe_4, fixef.tol = 0.1)
+test(n_iter(est_tol) < n_iter(est), TRUE)
+
+# same for fixef.iter: the algorithm stops at the maximum number of iterations
+est_iter = feols(fml_4fe, base, split = ~Year > 2010, fixef.iter = 2)
+test(max(est_iter[[1]]$iterations), 2)
+
+####
 #### hatvalues ####
 ####
 
