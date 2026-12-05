@@ -2236,6 +2236,294 @@ est_iter = feols(fml_4fe, base, split = ~Year > 2010, fixef.iter = 2)
 test(max(est_iter[[1]]$iterations), 2)
 
 ####
+#### demeaning backends ####
+####
+
+chunk("DEMEANING BACKENDS")
+
+data(trade)
+
+base = trade
+base$ln_euros = log(base$Euros)
+base$ln_dist = log(base$dist_km)
+
+fml_2fe = ln_euros ~ ln_dist | Origin + Destination
+fml_4fe = ln_euros ~ ln_dist | Origin + Destination + Product + Year
+
+#
+# The argument fixef.algo
+#
+
+# "map" is fixest's default MAP
+test(coef(feols(fml_4fe, base, fixef.algo = "map")), coef(feols(fml_4fe, base)))
+
+# demeaning_map() is an alias of demeaning_algo()
+test(identical(demeaning_map(extraProj = 2), demeaning_algo(extraProj = 2)), TRUE)
+est = feols(fml_4fe, base, fixef.algo = demeaning_algo(iter_warmup = 2))
+est_map = feols(fml_4fe, base, fixef.algo = demeaning_map(iter_warmup = 2))
+test(coef(est_map), coef(est))
+test(est_map$iterations, est$iterations)
+test(coef(fepois(Euros ~ ln_dist | Origin + Destination, base, fixef.algo = demeaning_map())),
+     coef(fepois(Euros ~ ln_dist | Origin + Destination, base)))
+
+# wrong values
+test(feols(fml_2fe, base, fixef.algo = "mystery"), "err")
+test(feols(fml_2fe, base, fixef.algo = 1), "err")
+test(demean(base$ln_euros, base$Origin, fixef.algo = "mystery"), "err")
+
+#
+# The LSMR backend: it must give the same results as fixest's default MAP
+#
+
+test_same_estimation = function(est, est_ref, cluster, case){
+  # est, est_ref: fixest or fixest_multi objects
+  # case: reported if a test fails
+
+  if(inherits(est_ref, "fixest_multi")){
+    for(i in seq_along(est_ref)){
+      test_same_estimation(est[[i]], est_ref[[i]], cluster, paste0(case, " | model ", i))
+    }
+    return(invisible(NULL))
+  }
+
+  # in GLMs the residuals are in the unit of the response: we compare them
+  # relative to their scale
+  resid_scale = sd(resid(est_ref))
+
+  tryCatch({
+    test(coef(est), coef(est_ref), "~", 1e-6)
+    test(se(est, vcov = "iid"), se(est_ref, vcov = "iid"), "~", 1e-6)
+    test(se(est, vcov = "hetero"), se(est_ref, vcov = "hetero"), "~", 1e-6)
+    test(se(est, vcov = cluster), se(est_ref, vcov = cluster), "~", 1e-6)
+    test(resid(est) / resid_scale, resid(est_ref) / resid_scale, "~", 1e-6)
+    if(!is.null(est_ref$sumFE)){
+      test(est$sumFE, est_ref$sumFE, "~", 1e-6)
+    }
+  }, error = function(e){
+    stop("LSMR backend [", case, "]: ", conditionMessage(e), call. = FALSE)
+  })
+}
+
+if(requireNamespace("withinr", quietly = TRUE)){
+
+  #
+  # 1) Grid: model x weights
+  #
+
+  all_models = list(
+    "OLS, 2 FEs" = function(...)
+      feols(ln_euros ~ ln_dist | Origin + Destination, base, ...),
+    "OLS, 4 FEs" = function(...)
+      feols(ln_euros ~ ln_dist | Origin + Destination + Product + Year, base, ...),
+    "OLS, varying slopes" = function(...)
+      feols(ln_euros ~ ln_dist | Origin + Destination[Year], base, ...),
+    "IV" = function(...)
+      feols(ln_euros ~ 1 | Origin + Destination[Year] | ln_dist ~ dist_km, base, ...),
+    "OLS, multiple estimations" = function(...)
+      feols(c(ln_euros, ln_dist) ~ Year + sw0(dist_km) | Origin + Destination, base,
+            split = ~Year > 2010, ...),
+    "Poisson" = function(...)
+      fepois(Euros ~ ln_dist | Origin + Destination + Product, base, ...),
+    "Poisson, varying slopes" = function(...)
+      fepois(Euros ~ ln_dist | Origin + Destination[Year], base, ...),
+    "Gamma" = function(...)
+      feglm(Euros ~ ln_dist | Origin + Destination + Product, base, family = Gamma("log"), ...),
+    "Logit" = function(...)
+      feglm((ln_euros > 13) ~ ln_dist | Origin + Destination, base, family = "logit", ...)
+  )
+
+  all_weights = list("no weights" = NULL, "weights" = ~Year)
+
+  for(model in names(all_models)){
+    estimate = all_models[[model]]
+
+    for(weights in names(all_weights)){
+      est_ref = estimate(weights = all_weights[[weights]], fixef.tol = 1e-10)
+      est = estimate(weights = all_weights[[weights]], fixef.tol = 1e-10, fixef.algo = "lsmr")
+      test_same_estimation(est, est_ref, cluster = ~Origin,
+                           case = paste(model, weights, sep = " | "))
+    }
+  }
+
+  #
+  # 2) Grid: preconditioner x model
+  #
+
+  for(precond in c("auto", "adaptive", "additive", "diagonal", "off")){
+    for(model in c("OLS, varying slopes", "Poisson")){
+      estimate = all_models[[model]]
+      est_ref = estimate(fixef.tol = 1e-10)
+      est = estimate(fixef.tol = 1e-10, fixef.algo = demeaning_lsmr(preconditioner = precond))
+      test_same_estimation(est, est_ref, cluster = ~Origin,
+                           case = paste(model, precond, sep = " | "))
+    }
+  }
+
+  #
+  # 3) Grid: fixed-effects syntax x estimation function
+  #
+
+  set.seed(1)
+  n = 2000
+  base_fe = data.frame(fe1 = sample(25, n, TRUE), fe2 = sample(15, n, TRUE),
+                       fe3 = sample(6, n, TRUE),
+                       x1 = rnorm(n), x2 = rnorm(n), x3 = runif(n, 1, 5))
+  base_fe$y = with(base_fe, x1 + fe1 / 10 + x2 * fe2 / 10 + log(x3) * fe3 + rnorm(n))
+  base_fe$y_count = rpois(n, exp(with(base_fe, 0.3 * x1 + fe1 / 20 + x2 * fe2 / 200 + fe3 / 5)))
+
+  all_fixef = c(
+    # varying slopes: with the fixed-effect, [x], or without, [[x]]
+    "fe1[x2]",
+    "fe1[[x2]]",
+    "fe1[x2] + fe2",
+    "fe1[[x2]] + fe2",
+    # ... several slopes for one fixed-effect
+    "fe1[x2, x3] + fe2",
+    "fe1[[x2, x3]] + fe2",
+    # ... the same, written term by term
+    "fe1 + fe1[[x2]] + fe2",
+    "fe1[[x2]] + fe1[[x3]] + fe2",
+    # ... slopes in several fixed-effects
+    "fe1[x2] + fe2[x3]",
+    "fe1[x2] + fe2[x2]",
+    "fe1[[x2]] + fe2[[x3]]",
+    "fe1[x2] + fe2[[x3]] + fe3",
+    "fe1 + fe2[x2, x3] + fe3",
+    # ... the slope is an expression
+    "fe1[I(x2 + 1)] + fe2",
+    "fe1[log(x3)] + fe2",
+    "fe1[x2^2] + fe2",
+    # combined fixed-effects
+    "fe1^fe2",
+    "fe1^fe2 + fe3",
+    "fe1^fe2 + fe2^fe3",
+    "fe1^fe2^fe3 + fe1",
+    "fe1 + fe1^fe2",
+    # ... with varying slopes
+    "fe1^fe2[x2] + fe3",
+    "fe1^fe2[[x2]] + fe3",
+    "fe1^fe2[x2] + fe3[x3]",
+    # functions
+    "factor(fe1) + fe2",
+    "factor(fe1)^factor(fe2) + fe3",
+    "round(x3) + fe1",
+    "bin(x3, 'bin::1')^fe1 + fe2",
+    "bin(fe1, 'bin::5') + fe2[x2]",
+    # stepwise
+    "sw(fe1 + fe2, fe1[x2] + fe2)",
+    "sw0(fe1 + fe2)",
+    "csw(fe1, fe2, fe3[x2])",
+    "csw0(fe1, fe2[x2])",
+    "mvsw(fe1, fe2)",
+    "fe1 + sw(fe2, fe2^fe3)",
+    "fe1[x2] + csw(fe2, fe3)"
+  )
+
+  all_estfuns = list("feols" = function(fixef, ...) feols(xpd(y ~ x1 | .[fixef]), base_fe, ...),
+                     "fepois" = function(fixef, ...) fepois(xpd(y_count ~ x1 | .[fixef]), base_fe, ...))
+
+  for(fixef in all_fixef){
+    for(estfun in names(all_estfuns)){
+      estimate = all_estfuns[[estfun]]
+      est_ref = estimate(fixef, fixef.tol = 1e-10)
+      est = estimate(fixef, fixef.tol = 1e-10, fixef.algo = "lsmr")
+      test_same_estimation(est, est_ref, cluster = ~fe1,
+                           case = paste(fixef, estfun, sep = " | "))
+    }
+  }
+
+  # other ways to give the fixed-effects
+  est_ref = feols(y ~ x1 | fe1 + fe2, base_fe, fixef.tol = 1e-10)
+
+  est = feols(y ~ x1, base_fe, fixef = c("fe1", "fe2"), fixef.algo = "lsmr")
+  test(coef(est), coef(est_ref), "~", 1e-6)
+
+  est = feols.fit(base_fe$y, base_fe[, "x1", drop = FALSE], base_fe[, c("fe1", "fe2")],
+                  fixef.algo = "lsmr")
+  test(coef(est), coef(est_ref), "~", 1e-6)
+
+  est = feglm.fit(base_fe$y_count, base_fe[, "x1", drop = FALSE], base_fe[, c("fe1", "fe2")],
+                  family = "poisson", fixef.algo = "lsmr")
+  test(coef(est), coef(fepois(y_count ~ x1 | fe1 + fe2, base_fe, fixef.tol = 1e-10)), "~", 1e-6)
+
+  #
+  # 4) demean()
+  #
+
+  X = base[, c("ln_euros", "ln_dist")]
+  fe = base[, c("Origin", "Destination")]
+
+  test(as.matrix(demean(X, fe, tol = 1e-10, fixef.algo = "lsmr")),
+       as.matrix(demean(X, fe, tol = 1e-10)), "~", 1e-6)
+
+  test(as.matrix(demean(X, fe, slope.vars = base$Year, slope.flag = c(0, 1),
+                        tol = 1e-10, fixef.algo = "lsmr")),
+       as.matrix(demean(X, fe, slope.vars = base$Year, slope.flag = c(0, 1), tol = 1e-10)),
+       "~", 1e-6)
+
+  test(as.matrix(demean(ln_euros + ln_dist ~ Origin + Destination[Year], data = base,
+                        tol = 1e-10, fixef.algo = "lsmr")),
+       as.matrix(demean(ln_euros + ln_dist ~ Origin + Destination[Year], data = base, tol = 1e-10)),
+       "~", 1e-6)
+
+  #
+  # 5) Post estimation
+  #
+
+  est_ref = feols(ln_euros ~ ln_dist | Origin + Destination[Year], base, fixef.tol = 1e-10)
+  est = feols(ln_euros ~ ln_dist | Origin + Destination[Year], base, fixef.tol = 1e-10,
+              fixef.algo = "lsmr")
+  test(unlist(fixef(est)), unlist(fixef(est_ref)), "~", 1e-4)
+  test(predict(est, newdata = base[1:100, ]), predict(est_ref, newdata = base[1:100, ]), "~", 1e-6)
+
+  est_ref = fepois(Euros ~ ln_dist | Origin + Destination + Product, base, fixef.tol = 1e-10)
+  est = fepois(Euros ~ ln_dist | Origin + Destination + Product, base, fixef.tol = 1e-10,
+               fixef.algo = "lsmr")
+  test(unlist(fixef(est)), unlist(fixef(est_ref)), "~", 1e-4)
+  test(predict(est, newdata = base[1:100, ], type = "link"),
+       predict(est_ref, newdata = base[1:100, ], type = "link"), "~", 1e-6)
+
+  #
+  # 6) Arguments
+  #
+
+  # demeaning_lsmr() creates a demeaning_algo object, like demeaning_algo()
+  test(inherits(demeaning_lsmr(), "demeaning_algo"), TRUE)
+
+  # "lsmr" is a shortcut for demeaning_lsmr()
+  test(coef(feols(fml_2fe, base, fixef.algo = "lsmr")),
+       coef(feols(fml_2fe, base, fixef.algo = demeaning_lsmr())))
+
+  # fixef.tol: the default is 1e-8 with LSMR
+  est = feols(fml_4fe, base, fixef.algo = "lsmr")
+  test(est$iterations, feols(fml_4fe, base, fixef.algo = "lsmr", fixef.tol = 1e-8)$iterations)
+  est_tol = feols(fml_4fe, base, fixef.algo = "lsmr", fixef.tol = 1e-2)
+  test(sum(est_tol$iterations) < sum(est$iterations), TRUE)
+
+  # default set globally
+  setFixest_estimation(fixef.algo = "lsmr")
+  test(inherits(feols(fml_2fe, base)$fixef.algo, "demeaning_lsmr"), TRUE)
+  test(inherits(fepois(Euros ~ ln_dist | Origin + Destination, base)$fixef.algo, "demeaning_lsmr"), TRUE)
+  setFixest_estimation(reset = TRUE)
+  test(inherits(feols(fml_2fe, base)$fixef.algo, "demeaning_lsmr"), FALSE)
+
+  # wrong values
+  test(demeaning_lsmr(preconditioner = "mystery"), "err")
+  test(demeaning_lsmr(preconditioner = 1), "err")
+  test(demeaning_lsmr(local_size = 0), "err")
+
+  # single fixed-effect: fixest's default MAP takes over
+  test(coef(feols(ln_euros ~ ln_dist | Origin, base, fixef.algo = "lsmr")),
+       coef(feols(ln_euros ~ ln_dist | Origin, base)))
+
+  # absence of convergence: regular fixest warning and status
+  no_precond = demeaning_lsmr(preconditioner = "off")
+  test(feols(fml_2fe, base, fixef.iter = 2, fixef.algo = no_precond), "warn")
+  est = suppressWarnings(feols(fml_2fe, base, fixef.iter = 2, fixef.algo = no_precond))
+  test(est$convStatus, FALSE)
+}
+
+####
 #### hatvalues ####
 ####
 
